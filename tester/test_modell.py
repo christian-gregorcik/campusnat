@@ -32,8 +32,8 @@ def test_accessportar_och_trunkar():
     acc = n.enheter["acc-a1"]
     assert [p.vlan.namn for p in acc.portar[:24]] == ["personal"] * 24
     assert all(p.vlan is None for p in acc.portar[30:])
-    assert acc.trunkar == [("GigabitEthernet1/1/1", "dist-a", [10, 30, 40, 99])]
-    assert ("GigabitEthernet1/0/1", "acc-a1", [10, 30, 40, 99]) in n.enheter["dist-a"].trunkar
+    assert [(t.granssnitt, t.motpart, t.vlan) for t in acc.trunkar] == [("GigabitEthernet1/1/1", "dist-a", [10, 30, 40, 99])]
+    assert ("GigabitEthernet1/0/1", "acc-a1", [10, 30, 40, 99]) in [(t.granssnitt, t.motpart, t.vlan) for t in n.enheter["dist-a"].trunkar]
 
 
 def _vlan(d, i, **k):

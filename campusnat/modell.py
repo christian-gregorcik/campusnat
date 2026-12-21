@@ -3,6 +3,15 @@
 Allt som går att räkna ut räknas ut här: länknät, gateway-adresser,
 loopbacks, hanterings-IP och vilka portar som hamnar i vilket VLAN.
 Mallarna får färdiga värden och innehåller ingen logik om adresser.
+
+Modellen byggs i fem steg, ett per funktion, i den ordning de beror
+på varandra:
+
+    1. _las_vlan             VLAN-id, namn och nät
+    2. _kontrollera_overlapp inga nät i planen får överlappa
+    3. _las_enheter          roller, plattformar och upplänkar
+    4. _bygg_distribution    loopbacks, /31-länkar och gateways per byggnad
+    5. _bygg_access          portar, trunkar och hanterings-IP
 """
 from __future__ import annotations
 
@@ -16,14 +25,22 @@ import yaml
 ROLLER = {"core", "dist", "access"}
 PLATTFORMAR = {"core": {"junos"}, "dist": {"ios"}, "access": {"ios"}}
 HANTERING_VLAN = 99
-PARKERING_VLAN = 999
-ACCESSPORTAR = 48
+PARKERING_VLAN = 999            # lediga portar hamnar här, avstängda
 RESERVERADE_VLAN = {1, HANTERING_VLAN, PARKERING_VLAN}
+ACCESSPORTAR = 48
+FORSTA_ACCESS_IP = 11           # .1 är distributionens gateway, .11 och uppåt är accessswitchar
+
+CORE_UPPLANK = "ge-0/0/{}"
+DIST_UPPLANK = "GigabitEthernet1/1/1"
+DIST_NEDLANK = "GigabitEthernet1/0/{}"
+ACCESS_UPPLANK = "GigabitEthernet1/1/1"
 
 
 class ModellFel(ValueError):
-    pass
+    """Natverk.yaml går inte att bygga ett nät av. Meddelandet säger vad och var."""
 
+
+# ---------------------------------------------------------------- modellen
 
 @dataclass
 class Vlan:
@@ -35,6 +52,7 @@ class Vlan:
 
 @dataclass
 class Svi:
+    """Ett VLAN-gränssnitt på distributionen, gateway för byggnadens klienter."""
     vlan: Vlan
     gateway: ip.IPv4Interface
 
@@ -50,9 +68,16 @@ class Lank:
 
 
 @dataclass
+class Trunk:
+    granssnitt: str
+    motpart: str
+    vlan: list[int]
+
+
+@dataclass
 class Port:
     nummer: int
-    vlan: Vlan | None          # None = parkerad och avstängd
+    vlan: Vlan | None           # None betyder ledig: parkerad och avstängd
 
 
 @dataclass
@@ -66,7 +91,7 @@ class Enhet:
     hantering: ip.IPv4Interface | None = None
     svi: list[Svi] = field(default_factory=list)
     lankar: list[Lank] = field(default_factory=list)
-    trunkar: list[tuple[str, str, list[int]]] = field(default_factory=list)   # (gränssnitt, motpart, vlan)
+    trunkar: list[Trunk] = field(default_factory=list)
     portar: list[Port] = field(default_factory=list)
     vlan: list[Vlan] = field(default_factory=list)
 
@@ -86,42 +111,52 @@ class Natverk:
     brandvagg: ip.IPv4Address
     hantering_natt: dict[str, ip.IPv4Network]
 
+    @property
+    def core(self) -> Enhet:
+        return next(e for e in self.enheter.values() if e.roll == "core")
 
-def _intervall(s: str | int) -> list[int]:
-    ut: list[int] = []
-    for del_ in str(s).split(","):
-        m = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+))?\s*", del_)
-        if not m:
-            raise ModellFel(f"ogiltigt portintervall: {s!r}")
-        a, b = int(m[1]), int(m[2] or m[1])
-        if a > b:
-            raise ModellFel(f"baklänges portintervall: {s!r}")
-        ut.extend(range(a, b + 1))
-    return ut
+    def med_roll(self, roll: str) -> list[Enhet]:
+        return [e for e in self.enheter.values() if e.roll == roll]
 
 
-def _natt(s: str, vad: str) -> ip.IPv4Network:
-    try:
-        return ip.IPv4Network(s)
-    except ValueError as e:
-        raise ModellFel(f"{vad}: {e}") from e
-
+# ---------------------------------------------------------------- inläsning
 
 def las(sokvag: Path | str) -> Natverk:
     return bygg_modell(yaml.safe_load(Path(sokvag).read_text(encoding="utf-8")))
 
 
 def bygg_modell(d: dict) -> Natverk:
-    plan = d["adressplan"]
-    lb_natt = _natt(plan["loopback"], "loopback")
-    lank_natt = _natt(plan["lankar"], "lankar")
-    hant_natt = _natt(plan["hantering"], "hantering")
-    srv_natt = _natt(plan["servrar"], "servrar")
-    inet_natt = _natt(plan["internet"], "internet")
+    plan = {namn: _natt(d["adressplan"][namn], namn) for namn in ("loopback", "lankar", "hantering", "servrar", "internet")}
+    vlans = _las_vlan(d["vlan"])
+    _kontrollera_overlapp(plan, vlans)
+    enheter = _las_enheter(d["enheter"])
+    rader = {e["namn"]: e for e in d["enheter"]}
+    hantering_natt = _bygg_distribution(enheter, rader, vlans, plan)
+    _bygg_access(enheter, rader, vlans, hantering_natt)
 
-    # VLAN
+    for tjanst in ("dns", "dhcp", "syslog"):
+        if ip.IPv4Address(d[tjanst]) not in plan["servrar"]:
+            raise ModellFel(f"{tjanst}-servern {d[tjanst]} ligger inte i servernätet {plan['servrar']}")
+
+    return Natverk(
+        namn=d["namn"],
+        doman=d["doman"],
+        ntp=[str(x) for x in d.get("ntp", [])],
+        syslog=d["syslog"],
+        dns=d["dns"],
+        dhcp=d["dhcp"],
+        vlan=vlans,
+        enheter=enheter,
+        servrar=_forsta_adress(plan["servrar"]),
+        internet=_forsta_adress(plan["internet"]),
+        brandvagg=plan["internet"].network_address + 2,
+        hantering_natt=hantering_natt,
+    )
+
+
+def _las_vlan(rader: list[dict]) -> dict[int, Vlan]:
     vlans: dict[int, Vlan] = {}
-    for v in d["vlan"]:
+    for v in rader:
         vid = int(v["id"])
         if not 2 <= vid <= 4094 or vid in RESERVERADE_VLAN:
             raise ModellFel(f"VLAN {vid} är ogiltigt eller reserverat ({sorted(RESERVERADE_VLAN)})")
@@ -130,114 +165,146 @@ def bygg_modell(d: dict) -> Natverk:
         if any(x.namn == v["namn"] for x in vlans.values()):
             raise ModellFel(f"VLAN-namnet {v['namn']} finns två gånger")
         vlans[vid] = Vlan(vid, v["namn"], _natt(v["natt"], f"VLAN {vid}"), bool(v.get("isolerad", False)))
-    per_namn = {v.namn: v for v in vlans.values()}
+    return vlans
 
-    # Inga överlappande nät någonstans.
-    alla = [("loopback", lb_natt), ("lankar", lank_natt), ("hantering", hant_natt),
-            ("servrar", srv_natt), ("internet", inet_natt)] + [(f"VLAN {v.id}", v.natt) for v in vlans.values()]
-    for i, (na, a) in enumerate(alla):
-        for nb, b in alla[i + 1:]:
+
+def _kontrollera_overlapp(plan: dict[str, ip.IPv4Network], vlans: dict[int, Vlan]) -> None:
+    alla = list(plan.items()) + [(f"VLAN {v.id}", v.natt) for v in vlans.values()]
+    for i, (namn_a, a) in enumerate(alla):
+        for namn_b, b in alla[i + 1:]:
             if a.overlaps(b):
-                raise ModellFel(f"{na} ({a}) överlappar {nb} ({b})")
+                raise ModellFel(f"{namn_a} ({a}) överlappar {namn_b} ({b})")
 
-    # Enheter
+
+def _las_enheter(rader: list[dict]) -> dict[str, Enhet]:
     enheter: dict[str, Enhet] = {}
-    for e in d["enheter"]:
-        if e["namn"] in enheter:
-            raise ModellFel(f"enheten {e['namn']} finns två gånger")
+    for e in rader:
+        namn = e["namn"]
+        if namn in enheter:
+            raise ModellFel(f"enheten {namn} finns två gånger")
         if e["roll"] not in ROLLER:
-            raise ModellFel(f"{e['namn']}: okänd roll {e['roll']}")
+            raise ModellFel(f"{namn}: okänd roll {e['roll']}")
         if e["plattform"] not in PLATTFORMAR[e["roll"]]:
-            raise ModellFel(f"{e['namn']}: plattformen {e['plattform']} stöds inte för rollen {e['roll']}")
-        enheter[e["namn"]] = Enhet(e["namn"], e["roll"], e["plattform"], str(e.get("byggnad", "")), e.get("upplank", ""))
+            raise ModellFel(f"{namn}: plattformen {e['plattform']} stöds inte för rollen {e['roll']}")
+        enheter[namn] = Enhet(namn, e["roll"], e["plattform"], str(e.get("byggnad", "")), e.get("upplank", ""))
 
-    cores = [x for x in enheter.values() if x.roll == "core"]
-    if len(cores) != 1:
+    if sum(e.roll == "core" for e in enheter.values()) != 1:
         raise ModellFel("exakt en core-switch stöds")
-    core = cores[0]
-    dists = [x for x in enheter.values() if x.roll == "dist"]
-    rad = {e["namn"]: e for e in d["enheter"]}
 
-    for x in enheter.values():
-        if x.roll == "core":
+    krav = {"dist": "core", "access": "dist"}
+    for e in enheter.values():
+        if e.roll == "core":
             continue
-        mal = enheter.get(x.upplank)
+        mal = enheter.get(e.upplank)
         if mal is None:
-            raise ModellFel(f"{x.namn}: upplänken {x.upplank!r} finns inte")
-        krav = "core" if x.roll == "dist" else "dist"
-        if mal.roll != krav:
-            raise ModellFel(f"{x.namn}: en {x.roll}-switch ska kopplas till {krav}, inte {mal.roll}")
+            raise ModellFel(f"{e.namn}: upplänken {e.upplank!r} finns inte")
+        if mal.roll != krav[e.roll]:
+            raise ModellFel(f"{e.namn}: en {e.roll}-switch ska kopplas till {krav[e.roll]}, inte {mal.roll}")
+    return enheter
 
-    # Loopbacks i ordning: core först, sedan dist.
-    lb_varden = list(lb_natt.hosts())
-    for i, x in enumerate([core] + dists):
-        x.loopback = ip.IPv4Interface(f"{lb_varden[i]}/32")
 
-    # Länknät /31 och gränssnitt.
-    lanknat = list(lank_natt.subnets(new_prefix=31))
-    if len(dists) > len(lanknat):
-        raise ModellFel("länknätet räcker inte till alla distributionsswitchar")
-    hant_byggnad = list(hant_natt.subnets(new_prefix=24))
+def _bygg_distribution(enheter: dict[str, Enhet], rader: dict[str, dict], vlans: dict[int, Vlan],
+                       plan: dict[str, ip.IPv4Network]) -> dict[str, ip.IPv4Network]:
+    """Byggnad nummer n (räknat från 1) får /24 nummer n ur varje VLAN-nät och ur hanteringsnätet."""
+    core = next(e for e in enheter.values() if e.roll == "core")
+    dists = [e for e in enheter.values() if e.roll == "dist"]
+
+    loopbacks = plan["loopback"].hosts()
+    for e in [core, *dists]:
+        e.loopback = ip.IPv4Interface(f"{next(loopbacks)}/32")
+
+    lanknat = list(plan["lankar"].subnets(new_prefix=31))
+    hantering_per_byggnad = list(plan["hantering"].subnets(new_prefix=24))
+    if len(dists) >= min(len(lanknat), len(hantering_per_byggnad)):
+        raise ModellFel("länknätet eller hanteringsnätet räcker inte till alla distributionsswitchar")
+
     hantering_natt: dict[str, ip.IPv4Network] = {}
     for i, dist in enumerate(dists):
-        n = lanknat[i]
-        lank = Lank(core_if=f"ge-0/0/{i}", dist_if="GigabitEthernet1/1/1",
-                    core_ip=ip.IPv4Interface(f"{n.network_address}/31"),
-                    dist_ip=ip.IPv4Interface(f"{n.network_address + 1}/31"), dist=dist.namn)
+        nummer = i + 1
+        if not dist.byggnad:
+            raise ModellFel(f"{dist.namn}: byggnad saknas")
+
+        lank = Lank(core_if=CORE_UPPLANK.format(i), dist_if=DIST_UPPLANK,
+                    core_ip=ip.IPv4Interface(f"{lanknat[i].network_address}/31"),
+                    dist_ip=ip.IPv4Interface(f"{lanknat[i].network_address + 1}/31"), dist=dist.namn)
         core.lankar.append(lank)
         dist.lankar.append(lank)
 
-        # VLAN på distributionen och deras gateways: /24 nummer i+1 ur VLAN:ets nät.
-        if not dist.byggnad:
-            raise ModellFel(f"{dist.namn}: byggnad saknas")
-        for vid in rad[dist.namn].get("vlan", []):
+        for vid in rader[dist.namn].get("vlan", []):
             if vid not in vlans:
                 raise ModellFel(f"{dist.namn}: VLAN {vid} är inte definierat")
             delnat = list(vlans[vid].natt.subnets(new_prefix=24))
-            if i + 1 >= len(delnat):
+            if nummer >= len(delnat):
                 raise ModellFel(f"VLAN {vid}: nätet räcker inte till byggnad {dist.byggnad}")
-            sub = delnat[i + 1]
-            dist.svi.append(Svi(vlans[vid], ip.IPv4Interface(f"{sub.network_address + 1}/{sub.prefixlen}")))
+            dist.svi.append(Svi(vlans[vid], _forsta_adress(delnat[nummer])))
             dist.vlan.append(vlans[vid])
-        hn = hant_byggnad[i + 1]
-        hantering_natt[dist.namn] = hn
-        dist.hantering = ip.IPv4Interface(f"{hn.network_address + 1}/24")
 
-    # Accessswitchar: portar, trunk mot dist, hanterings-IP.
-    for dist in dists:
-        under = [x for x in enheter.values() if x.roll == "access" and x.upplank == dist.namn]
+        hantering_natt[dist.namn] = hantering_per_byggnad[nummer]
+        dist.hantering = _forsta_adress(hantering_per_byggnad[nummer])
+    return hantering_natt
+
+
+def _bygg_access(enheter: dict[str, Enhet], rader: dict[str, dict], vlans: dict[int, Vlan],
+                 hantering_natt: dict[str, ip.IPv4Network]) -> None:
+    """Portar per VLAN, trunk mot distributionen och hanterings-IP i byggnadens nät."""
+    per_namn = {v.namn: v for v in vlans.values()}
+    for dist in (e for e in enheter.values() if e.roll == "dist"):
+        under = [e for e in enheter.values() if e.roll == "access" and e.upplank == dist.namn]
         for j, acc in enumerate(under):
-            hn = hantering_natt[dist.namn]
-            acc.hantering = ip.IPv4Interface(f"{hn.network_address + 11 + j}/24")
-            anvanda: dict[int, str] = {}
-            behov: set[int] = set()
-            for vnamn, intervall in (rad[acc.namn].get("portar") or {}).items():
-                v = per_namn.get(vnamn)
-                if v is None:
-                    raise ModellFel(f"{acc.namn}: okänt VLAN-namn {vnamn!r}")
-                if v not in dist.vlan:
-                    raise ModellFel(f"{acc.namn}: VLAN {vnamn} finns inte på {dist.namn}")
-                for p in _intervall(intervall):
-                    if not 1 <= p <= ACCESSPORTAR:
-                        raise ModellFel(f"{acc.namn}: port {p} finns inte (1–{ACCESSPORTAR})")
-                    if p in anvanda:
-                        raise ModellFel(f"{acc.namn}: port {p} ligger i både {anvanda[p]} och {vnamn}")
-                    anvanda[p] = vnamn
-                behov.add(v.id)
-            acc.portar = [Port(p, per_namn[anvanda[p]] if p in anvanda else None) for p in range(1, ACCESSPORTAR + 1)]
-            acc.vlan = [v for v in dist.vlan if v.id in behov]
-            trunk_vlan = sorted(behov | {HANTERING_VLAN})
-            acc.trunkar.append(("GigabitEthernet1/1/1", dist.namn, trunk_vlan))
-            dist.trunkar.append((f"GigabitEthernet1/0/{j + 1}", acc.namn, trunk_vlan))
+            natt = hantering_natt[dist.namn]
+            acc.hantering = ip.IPv4Interface(f"{natt.network_address + FORSTA_ACCESS_IP + j}/{natt.prefixlen}")
 
-    srv = ip.IPv4Interface(f"{srv_natt.network_address + 1}/{srv_natt.prefixlen}")
-    inet = ip.IPv4Interface(f"{inet_natt.network_address + 1}/{inet_natt.prefixlen}")
-    for namn in ("dns", "dhcp", "syslog"):
-        if ip.IPv4Address(d[namn]) not in srv_natt:
-            raise ModellFel(f"{namn}-servern {d[namn]} ligger inte i servernätet {srv_natt}")
+            port_till_vlan = _fordela_portar(acc.namn, rader[acc.namn].get("portar") or {}, per_namn, dist)
+            acc.portar = [Port(p, port_till_vlan.get(p)) for p in range(1, ACCESSPORTAR + 1)]
+            anvanda = {v.id for v in port_till_vlan.values()}
+            acc.vlan = [v for v in dist.vlan if v.id in anvanda]
 
-    return Natverk(
-        namn=d["namn"], doman=d["doman"], ntp=[str(x) for x in d.get("ntp", [])], syslog=d["syslog"],
-        dns=d["dns"], dhcp=d["dhcp"], vlan=vlans, enheter=enheter, servrar=srv, internet=inet,
-        brandvagg=inet_natt.network_address + 2, hantering_natt=hantering_natt,
-    )
+            # Trunken bär bara de VLAN som switchen har portar i, plus hantering.
+            pa_trunken = sorted(anvanda | {HANTERING_VLAN})
+            acc.trunkar.append(Trunk(ACCESS_UPPLANK, dist.namn, pa_trunken))
+            dist.trunkar.append(Trunk(DIST_NEDLANK.format(j + 1), acc.namn, pa_trunken))
+
+
+def _fordela_portar(switch: str, portar: dict[str, str], per_namn: dict[str, Vlan], dist: Enhet) -> dict[int, Vlan]:
+    resultat: dict[int, Vlan] = {}
+    for vlan_namn, intervall in portar.items():
+        vlan = per_namn.get(vlan_namn)
+        if vlan is None:
+            raise ModellFel(f"{switch}: okänt VLAN-namn {vlan_namn!r}")
+        if vlan not in dist.vlan:
+            raise ModellFel(f"{switch}: VLAN {vlan_namn} finns inte på {dist.namn}")
+        for p in _intervall(intervall):
+            if not 1 <= p <= ACCESSPORTAR:
+                raise ModellFel(f"{switch}: port {p} finns inte (1–{ACCESSPORTAR})")
+            if p in resultat:
+                raise ModellFel(f"{switch}: port {p} ligger i både {resultat[p].namn} och {vlan_namn}")
+            resultat[p] = vlan
+    return resultat
+
+
+# ---------------------------------------------------------------- hjälpfunktioner
+
+def _intervall(text: str | int) -> list[int]:
+    """'1-24' eller '1-4,9,12-13' till en lista med portnummer."""
+    portar: list[int] = []
+    for bit in str(text).split(","):
+        m = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+))?\s*", bit)
+        if not m:
+            raise ModellFel(f"ogiltigt portintervall: {text!r}")
+        forsta, sista = int(m[1]), int(m[2] or m[1])
+        if forsta > sista:
+            raise ModellFel(f"baklänges portintervall: {text!r}")
+        portar.extend(range(forsta, sista + 1))
+    return portar
+
+
+def _natt(text: str, vad: str) -> ip.IPv4Network:
+    try:
+        return ip.IPv4Network(text)
+    except ValueError as e:
+        raise ModellFel(f"{vad}: {e}") from e
+
+
+def _forsta_adress(natt: ip.IPv4Network) -> ip.IPv4Interface:
+    """Gatewayen ligger alltid på nätets första adress, .1."""
+    return ip.IPv4Interface(f"{natt.network_address + 1}/{natt.prefixlen}")

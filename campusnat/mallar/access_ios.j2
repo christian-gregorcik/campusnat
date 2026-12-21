@@ -36,11 +36,11 @@ interface GigabitEthernet1/0/{{ p.nummer }}
 !
 {% endfor %}
 {% for t in e.trunkar %}
-interface {{ t[0] }}
- description Upplank till {{ t[1] }}
+interface {{ t.granssnitt }}
+ description Upplank till {{ t.motpart }}
  switchport mode trunk
  switchport trunk native vlan 999
- switchport trunk allowed vlan {{ t[2] | join(',') }}
+ switchport trunk allowed vlan {{ t.vlan | join(',') }}
  switchport nonegotiate
  ip dhcp snooping trust
 !

@@ -29,11 +29,11 @@ interface {{ l.dist_if }}
 !
 {% endfor %}
 {% for t in e.trunkar %}
-interface {{ t[0] }}
- description Trunk till {{ t[1] }}
+interface {{ t.granssnitt }}
+ description Trunk till {{ t.motpart }}
  switchport mode trunk
  switchport trunk native vlan 999
- switchport trunk allowed vlan {{ t[2] | join(',') }}
+ switchport trunk allowed vlan {{ t.vlan | join(',') }}
  switchport nonegotiate
 !
 {% endfor %}

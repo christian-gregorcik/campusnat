@@ -1,5 +1,7 @@
 # campusnat
 
+[![CI](https://github.com/christian-gregorcik/campusnat/actions/workflows/ci.yml/badge.svg)](https://github.com/christian-gregorcik/campusnat/actions/workflows/ci.yml)
+
 Ett campusnät beskrivet i en YAML-fil. Ur den genereras konfigurationen
 för varje switch, Junos för core och Cisco IOS för distribution och
 access, plus en adressplan. Varje ändring kontrolleras två gånger innan
@@ -85,6 +87,26 @@ GitHub Actions kör båda kontrollerna vid varje push, med Batfish som
 tjänst i en container. Dessutom fallerar CI om filerna i `konfig/` inte
 stämmer med modellen, så ingen kan ändra en switch för hand utan att
 det syns.
+
+## Så är koden uppbyggd
+
+```
+natverk.yaml ──► modell.py ──► Natverk ──► generera.py + mallar/*.j2 ──► konfig/
+                (kontroll 1)                                               │
+                                                        Batfish (kontroll 2) ◄┘
+```
+
+| Fil | Ansvar |
+|---|---|
+| `natverk.yaml` | Den enda källan. Byggnader, VLAN, switchar och portar. |
+| `campusnat/modell.py` | Läser YAML, stoppar fel och räknar ut alla adresser, i fem namngivna steg. |
+| `campusnat/mallar/` | En Jinja2-mall per roll och plattform. Bara utskrift, ingen adresslogik. |
+| `campusnat/generera.py` | Fyller mallarna och skriver adressplanen. |
+| `campusnat/cli.py` | `bygg`, `kontrollera` och `diff`. |
+| `tester/` | Modellens felkontroller, de genererade filerna och Batfish. |
+
+Mallarna körs med `StrictUndefined`, så ett stavfel i en mall stoppar
+bygget i stället för att ge en tom rad i en switchkonfiguration.
 
 ## Köra Batfish lokalt
 
