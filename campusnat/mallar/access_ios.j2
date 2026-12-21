@@ -1,0 +1,53 @@
+! {{ e.namn }} – access under {{ e.upplank }}, Cisco IOS. Genererad från natverk.yaml, ändra inte för hand.
+hostname {{ e.namn }}
+{% include "gemensam_ios.j2" %}
+no ip routing
+ip default-gateway {{ gateway }}
+spanning-tree mode rapid-pvst
+spanning-tree portfast bpduguard default
+{% if e.vlan %}
+ip dhcp snooping vlan {{ e.vlan | map(attribute='id') | join(',') }}
+no ip dhcp snooping information option
+ip dhcp snooping
+{% endif %}
+!
+{% for v in e.vlan %}
+vlan {{ v.id }}
+ name {{ v.namn }}
+{% endfor %}
+vlan 99
+ name hantering
+vlan 999
+ name parkering
+!
+{% for p in e.portar %}
+interface GigabitEthernet1/0/{{ p.nummer }}
+{% if p.vlan %}
+ description {{ p.vlan.namn }}
+ switchport mode access
+ switchport access vlan {{ p.vlan.id }}
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+{% else %}
+ description ledig
+ switchport mode access
+ switchport access vlan 999
+ shutdown
+{% endif %}
+!
+{% endfor %}
+{% for t in e.trunkar %}
+interface {{ t[0] }}
+ description Upplank till {{ t[1] }}
+ switchport mode trunk
+ switchport trunk native vlan 999
+ switchport trunk allowed vlan {{ t[2] | join(',') }}
+ switchport nonegotiate
+ ip dhcp snooping trust
+!
+{% endfor %}
+interface Vlan99
+ description hantering
+ ip address {{ e.hantering.ip }} {{ e.hantering.netmask }}
+!
+{% include "slut_ios.j2" %}

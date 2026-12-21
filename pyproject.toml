@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "campusnat"
+version = "0.1.0"
+description = "Campusnät som kod: YAML in, Junos- och IOS-konfiguration ut, kontrollerat med Batfish"
+requires-python = ">=3.10"
+dependencies = ["PyYAML>=6", "Jinja2>=3.1"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+batfish = ["pybatfish>=2025.7.7"]
+
+[project.scripts]
+campusnat = "campusnat.cli:main"
+
+[tool.setuptools]
+packages = ["campusnat"]
+
+[tool.setuptools.package-data]
+campusnat = ["mallar/*.j2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tester"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 150
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

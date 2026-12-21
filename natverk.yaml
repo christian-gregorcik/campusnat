@@ -1,0 +1,44 @@
+# Källan till hela nätet. Ändra här, kör `python -m campusnat bygg`,
+# och konfigurationen för varje switch skrivs om i konfig/.
+
+namn: Campus Exempel
+doman: campus.exempel.se
+ntp: [10.100.0.20]
+syslog: 10.100.0.21
+dns: 10.100.0.53
+dhcp: 10.100.0.10
+
+adressplan:
+  loopback: 10.255.0.0/24
+  lankar: 10.254.0.0/24          # /31 per länk mellan core och distribution
+  hantering: 10.99.0.0/16        # en /24 per byggnad, VLAN 99
+  servrar: 10.100.0.0/24         # serverhallen bakom core
+  internet: 10.253.0.0/30        # mot brandväggen
+
+vlan:
+  - {id: 10, namn: personal, natt: 10.10.0.0/16}
+  - {id: 20, namn: studenter, natt: 10.20.0.0/16}
+  - {id: 30, namn: skrivare, natt: 10.30.0.0/16}
+  - {id: 40, namn: gaster, natt: 10.40.0.0/16, isolerad: true}
+
+enheter:
+  - {namn: core1, roll: core, plattform: junos}
+
+  - {namn: dist-a, roll: dist, plattform: ios, byggnad: A, upplank: core1, vlan: [10, 20, 30, 40]}
+  - {namn: dist-b, roll: dist, plattform: ios, byggnad: B, upplank: core1, vlan: [10, 20, 30]}
+
+  - namn: acc-a1
+    roll: access
+    plattform: ios
+    upplank: dist-a
+    portar: {personal: 1-24, skrivare: 25-26, gaster: 27-30}
+  - namn: acc-a2
+    roll: access
+    plattform: ios
+    upplank: dist-a
+    portar: {studenter: 1-40, skrivare: 41-42}
+  - namn: acc-b1
+    roll: access
+    plattform: ios
+    upplank: dist-b
+    portar: {personal: 1-16, studenter: 17-44, skrivare: 45-46}

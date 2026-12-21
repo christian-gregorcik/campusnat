@@ -1,0 +1,47 @@
+## {{ e.namn }} – core, Junos. Genererad från natverk.yaml, ändra inte för hand.
+set system host-name {{ e.namn }}
+set system domain-name {{ n.doman }}
+set system name-server {{ n.dns }}
+{% for s in n.ntp %}
+set system ntp server {{ s }}
+{% endfor %}
+set system syslog host {{ n.syslog }} any warning
+set system services ssh root-login deny
+set system services ssh protocol-version v2
+set interfaces lo0 unit 0 family inet filter input SKYDDA-RE
+set interfaces lo0 unit 0 family inet address {{ e.loopback }}
+{% for l in e.lankar %}
+set interfaces {{ l.core_if }} description "Till {{ l.dist }} {{ l.dist_if }}"
+set interfaces {{ l.core_if }} unit 0 family inet address {{ l.core_ip }}
+{% endfor %}
+set interfaces ge-0/0/10 description "Serverhallen"
+set interfaces ge-0/0/10 unit 0 family inet address {{ n.servrar }}
+set interfaces ge-0/0/47 description "Brandvagg mot internet"
+set interfaces ge-0/0/47 unit 0 family inet address {{ n.internet }}
+set routing-options router-id {{ e.loopback.ip }}
+set routing-options static route 0.0.0.0/0 next-hop {{ n.brandvagg }}
+set policy-options prefix-list HANTERING {{ hantering_super }}
+set policy-options prefix-list HANTERING {{ n.servrar.network }}
+set policy-options policy-statement DEFAULT-TILL-OSPF term standard from protocol static
+set policy-options policy-statement DEFAULT-TILL-OSPF term standard from route-filter 0.0.0.0/0 exact
+set policy-options policy-statement DEFAULT-TILL-OSPF term standard then accept
+set protocols ospf export DEFAULT-TILL-OSPF
+set protocols ospf area 0.0.0.0 interface lo0.0 passive
+set protocols ospf area 0.0.0.0 interface ge-0/0/10.0 passive
+{% for l in e.lankar %}
+set protocols ospf area 0.0.0.0 interface {{ l.core_if }}.0 interface-type p2p
+{% endfor %}
+set firewall family inet filter SKYDDA-RE term ospf from protocol ospf
+set firewall family inet filter SKYDDA-RE term ospf then accept
+set firewall family inet filter SKYDDA-RE term icmp from protocol icmp
+set firewall family inet filter SKYDDA-RE term icmp then accept
+set firewall family inet filter SKYDDA-RE term ssh from source-prefix-list HANTERING
+set firewall family inet filter SKYDDA-RE term ssh from protocol tcp
+set firewall family inet filter SKYDDA-RE term ssh from destination-port 22
+set firewall family inet filter SKYDDA-RE term ssh then accept
+set firewall family inet filter SKYDDA-RE term svar-udp from protocol udp
+set firewall family inet filter SKYDDA-RE term svar-udp from source-port 53
+set firewall family inet filter SKYDDA-RE term svar-udp from source-port 123
+set firewall family inet filter SKYDDA-RE term svar-udp then accept
+set firewall family inet filter SKYDDA-RE term ovrigt then count SKYDDA-RE-STOPPAT
+set firewall family inet filter SKYDDA-RE term ovrigt then discard

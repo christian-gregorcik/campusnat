@@ -1,0 +1,11 @@
+{% for s in n.ntp %}
+ntp server {{ s }}
+{% endfor %}
+logging host {{ n.syslog }}
+logging trap warnings
+!
+line vty 0 15
+ transport input ssh
+ exec-timeout 10 0
+!
+end

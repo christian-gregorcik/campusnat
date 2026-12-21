@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  modell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - name: Modellen är giltig
+        run: python -m campusnat kontrollera
+      - name: Incheckad konfiguration stämmer med modellen
+        run: python -m campusnat diff
+      - name: Tester utan nät
+        run: pytest -q
+
+  batfish:
+    runs-on: ubuntu-latest
+    needs: modell
+    services:
+      batfish:
+        image: batfish/allinone:latest
+        ports:
+          - 9996:9996
+          - 9997:9997
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev,batfish]"
+      - name: Vänta på Batfish
+        run: |
+          for i in $(seq 1 60); do
+            curl -s -o /dev/null localhost:9996 && exit 0
+            sleep 3
+          done
+          echo "Batfish startade inte"; exit 1
+      - name: Konfigurationen genom Batfish
+        env:
+          BATFISH_HOST: localhost
+        run: pytest -q -rA tester/test_batfish.py

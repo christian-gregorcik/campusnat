@@ -1,0 +1,75 @@
+! {{ e.namn }} – distribution byggnad {{ e.byggnad }}, Cisco IOS. Genererad från natverk.yaml, ändra inte för hand.
+hostname {{ e.namn }}
+{% include "gemensam_ios.j2" %}
+ip routing
+spanning-tree mode rapid-pvst
+!
+{% for v in e.vlan %}
+vlan {{ v.id }}
+ name {{ v.namn }}
+{% endfor %}
+vlan 99
+ name hantering
+vlan 999
+ name parkering
+!
+spanning-tree vlan {{ (e.vlan | map(attribute='id') | list + [99]) | join(',') }} priority 4096
+!
+interface Loopback0
+ ip address {{ e.loopback.ip }} {{ e.loopback.netmask }}
+ ip ospf 1 area 0
+!
+{% for l in e.lankar %}
+interface {{ l.dist_if }}
+ description Till core1 {{ l.core_if }}
+ no switchport
+ ip address {{ l.dist_ip.ip }} {{ l.dist_ip.netmask }}
+ ip ospf network point-to-point
+ ip ospf 1 area 0
+!
+{% endfor %}
+{% for t in e.trunkar %}
+interface {{ t[0] }}
+ description Trunk till {{ t[1] }}
+ switchport mode trunk
+ switchport trunk native vlan 999
+ switchport trunk allowed vlan {{ t[2] | join(',') }}
+ switchport nonegotiate
+!
+{% endfor %}
+{% for s in e.svi %}
+interface Vlan{{ s.vlan.id }}
+ description {{ s.vlan.namn }}
+ ip address {{ s.gateway.ip }} {{ s.gateway.netmask }}
+ ip helper-address {{ n.dhcp }}
+{% if s.vlan.isolerad %}
+ ip access-group GAST-IN in
+{% endif %}
+ ip ospf 1 area 0
+!
+{% endfor %}
+interface Vlan99
+ description hantering
+ ip address {{ e.hantering.ip }} {{ e.hantering.netmask }}
+ ip ospf 1 area 0
+!
+{% if e.svi | selectattr('vlan.isolerad') | list %}
+ip access-list extended GAST-IN
+ remark Gaster far DHCP och DNS, sedan bara internet
+ permit udp any any eq bootps
+ permit udp any host {{ n.dns }} eq domain
+ permit tcp any host {{ n.dns }} eq domain
+ deny   ip any 10.0.0.0 0.255.255.255
+ deny   ip any 172.16.0.0 0.15.255.255
+ deny   ip any 192.168.0.0 0.0.255.255
+ permit ip any any
+!
+{% endif %}
+router ospf 1
+ router-id {{ e.loopback.ip }}
+ passive-interface default
+{% for l in e.lankar %}
+ no passive-interface {{ l.dist_if }}
+{% endfor %}
+!
+{% include "slut_ios.j2" %}
