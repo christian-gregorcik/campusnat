@@ -1,8 +1,7 @@
 ! {{ e.namn }} – access under {{ e.upplank }}, Cisco IOS. Genererad från natverk.yaml, ändra inte för hand.
 hostname {{ e.namn }}
 {% include "gemensam_ios.j2" %}
-no ip routing
-ip default-gateway {{ gateway }}
+ip route 0.0.0.0 0.0.0.0 {{ gateway }} name HANTERING-GW
 spanning-tree mode rapid-pvst
 spanning-tree portfast bpduguard default
 {% if e.vlan %}

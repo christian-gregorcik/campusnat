@@ -66,6 +66,11 @@ def test_servernatet_nas(bf, dist):
     assert list(df["Protocol"]) == ["ospf"], df.to_string()
 
 
+def test_accessswitcharna_kan_hanteras_fran_servernatet(bf):
+    for acc, adress in (("acc-a1", "10.99.1.11"), ("acc-b1", "10.99.2.11")):
+        assert _spar(bf, "core1[ge-0/0/10]", srcIps="10.100.0.30", dstIps=adress, ipProtocols=["tcp"], dstPorts="22") == {"ACCEPTED"}, acc
+
+
 def _spar(bf, start, **h):
     df = bf.q.traceroute(startLocation=f"@enter({start})", headers=HeaderConstraints(**h)).answer().frame()
     return {t.disposition for t in df.iloc[0]["Traces"]}
